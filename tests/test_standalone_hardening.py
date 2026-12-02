@@ -119,3 +119,16 @@ def test_mutate_and_prove_sandbox_utf8_and_bounds(tmp_path: Path) -> None:
     )
     assert p_esc.returncode == 2
     assert outside.read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_anti_overhardening_and_smoke_guardrails_present() -> None:
+    skill_text = (REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    matrix_text = (REPO_ROOT / "references" / "attack_matrix.md").read_text(encoding="utf-8")
+    assert "Anti-Over-Hardening, Compatibility & Real-Runtime Smoke Guardrails" in skill_text
+    assert "Risk-Tiered Scope & 1-Round Stop Rule" in skill_text
+    assert "Real-Runtime Smoke Gate & No Auto-Push" in skill_text
+    assert "Deletion / Cynical Outsider Pass" in skill_text
+    assert "Benign-Work & Backward-Compatibility Check" in matrix_text
+    assert "Mocked-Pass Honesty" in matrix_text
+    assert "Deletion / Cynical Outsider Check" in matrix_text
+

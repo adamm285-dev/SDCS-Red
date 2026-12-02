@@ -1250,20 +1250,26 @@ def test_red_prescan_cli_output_no_bom_and_compact_flags(tmp_path: Path):
 def test_sdcs_red_skill_and_attack_matrix_have_verbatim_buckets_and_ruff_guidance():
     skill_text = (REPO_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     matrix_text = (REPO_SKILL_DIR / "references" / "attack_matrix.md").read_text(encoding="utf-8")
-    expected_headings = [
-        "### Bucket 1: Hollow Wiring & Dead Islands",
-        "### Bucket 2: Sharp-Edges & Gate/Interlock Bypass",
-        "### Bucket 3: Parser, Regex & Markdown Poisoning",
-        "### Bucket 4: Idempotency & Partial-Failure Rollback",
-        "### Bucket 5: Latency, Caching & Subprocess Budget",
-        "### Bucket 6: Cross-Module Parity & Meta ACH Mutation Check",
-        "### Bucket 7: Spec-to-Code Completeness & Dropped Requirements",
+    assert "Two-Part Lean Audit" in skill_text
+    assert "Part 1 (Primary: Unscripted First-Principles Deep Attack)" in skill_text
+    assert "Part 2 (Deterministic Mechanical Pass & Compact Receipt)" in skill_text
+    assert "### Findings (Severity-Ordered)" in skill_text
+    assert "### Mechanical & Deletion Pass" in skill_text
+    assert "### Verification Receipt" in skill_text
+    expected_matrix_headings = [
+        "## Bucket 1: Hollow Wiring & Dead Islands",
+        "## Bucket 2: Sharp-Edges & Gate/Interlock Bypass",
+        "## Bucket 3: Parser, Regex & Markdown Poisoning",
+        "## Bucket 4: Idempotency & Partial-Failure Rollback",
+        "## Bucket 5: Latency, Caching & Subprocess Budget",
+        "## Bucket 6: Cross-Module Parity & Meta ACH Mutation Check",
+        "## Bucket 7: Spec-to-Code Completeness & Dropped Requirements",
     ]
-    for heading in expected_headings:
-        assert heading in skill_text
-        assert heading.replace("### ", "## ") in matrix_text
+    for heading in expected_matrix_headings:
+        assert heading in matrix_text
     assert "--compact" in skill_text
     assert "--output" in skill_text
+    assert "HEAD~1..HEAD" in skill_text
     assert "TRY004" in skill_text and "I001" in skill_text
     assert "TRY004" in matrix_text and "I001" in matrix_text
     assert "\u2014" not in skill_text

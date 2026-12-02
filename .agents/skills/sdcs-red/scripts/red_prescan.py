@@ -466,8 +466,26 @@ def _discover_git_diff_scope(
     top_proc = _run_git(repo_root, ["rev-parse", "--show-toplevel"])
     git_top = Path(top_proc.stdout.strip()).resolve() if top_proc and top_proc.returncode == 0 else repo_root.resolve()
 
-    verify_proc = _run_git(repo_root, ["rev-parse", "--verify", "--quiet", git_ref])
-    has_ref = verify_proc is not None and verify_proc.returncode == 0
+    if not git_ref or git_ref.startswith("-") or any(ch.isspace() for ch in git_ref):
+        return [], [], {}, f"invalid git ref '{git_ref}'; falling back to default scope"
+
+    is_range = "..." in git_ref or ".." in git_ref
+    if is_range:
+        sep = "..." if "..." in git_ref else ".."
+        left, right = git_ref.split(sep, 1)
+        left_ref = left or "HEAD"
+        right_ref = right or "HEAD"
+        v_left = _run_git(repo_root, ["rev-parse", "--verify", "--quiet", left_ref])
+        v_right = _run_git(repo_root, ["rev-parse", "--verify", "--quiet", right_ref])
+        has_ref = (
+            v_left is not None
+            and v_left.returncode == 0
+            and v_right is not None
+            and v_right.returncode == 0
+        )
+    else:
+        verify_proc = _run_git(repo_root, ["rev-parse", "--verify", "--quiet", git_ref])
+        has_ref = verify_proc is not None and verify_proc.returncode == 0
     if not has_ref and git_ref != "HEAD":
         return [], [], {}, f"git ref '{git_ref}' not found; falling back to default scope"
 
@@ -475,7 +493,7 @@ def _discover_git_diff_scope(
     changed_lines_by_file: dict[str, set[int]] = {}
 
     if has_ref:
-        diff_names = _run_git(repo_root, ["diff", "--name-only", "--diff-filter=ACMRTUXB", git_ref])
+        diff_names = _run_git(repo_root, ["diff", "--name-only", "--diff-filter=ACMRTUXB", git_ref, "--"])
         if diff_names is not None and diff_names.returncode == 0:
             for line in diff_names.stdout.splitlines():
                 if line.strip():
@@ -483,36 +501,37 @@ def _discover_git_diff_scope(
                     if mapped is not None:
                         rel_candidates.add(mapped)
 
-        diff_patch = _run_git(repo_root, ["-c", "diff.noprefix=false", "diff", "-U0", git_ref])
+        diff_patch = _run_git(repo_root, ["-c", "diff.noprefix=false", "diff", "-U0", git_ref, "--"])
         if diff_patch is not None and diff_patch.returncode == 0:
             _parse_unified_diff_lines(
                 diff_patch.stdout, changed_lines_by_file, git_top=git_top, repo_root=repo_root
             )
 
-    cached_names = _run_git(
-        repo_root, ["diff", "--cached", "--name-only", "--diff-filter=ACMRTUXB"]
-    )
-    if cached_names is not None and cached_names.returncode == 0:
-        for line in cached_names.stdout.splitlines():
-            if line.strip():
-                mapped = _git_rel_to_repo_rel(line.strip().replace("\\", "/"), git_top, repo_root)
-                if mapped is not None:
-                    rel_candidates.add(mapped)
-
-    cached_patch = _run_git(repo_root, ["-c", "diff.noprefix=false", "diff", "--cached", "-U0"])
-    if cached_patch is not None and cached_patch.returncode == 0:
-        _parse_unified_diff_lines(
-            cached_patch.stdout, changed_lines_by_file, git_top=git_top, repo_root=repo_root
-        )
-
-    untracked_names = _run_git(repo_root, ["ls-files", "--others", "--exclude-standard"])
     untracked_set: set[str] = set()
-    if untracked_names is not None and untracked_names.returncode == 0:
-        for line in untracked_names.stdout.splitlines():
-            clean = line.strip().replace("\\", "/")
-            if clean:
-                rel_candidates.add(clean)
-                untracked_set.add(clean)
+    if not is_range:
+        cached_names = _run_git(
+            repo_root, ["diff", "--cached", "--name-only", "--diff-filter=ACMRTUXB"]
+        )
+        if cached_names is not None and cached_names.returncode == 0:
+            for line in cached_names.stdout.splitlines():
+                if line.strip():
+                    mapped = _git_rel_to_repo_rel(line.strip().replace("\\", "/"), git_top, repo_root)
+                    if mapped is not None:
+                        rel_candidates.add(mapped)
+
+        cached_patch = _run_git(repo_root, ["-c", "diff.noprefix=false", "diff", "-U0", "--cached"])
+        if cached_patch is not None and cached_patch.returncode == 0:
+            _parse_unified_diff_lines(
+                cached_patch.stdout, changed_lines_by_file, git_top=git_top, repo_root=repo_root
+            )
+
+        untracked_names = _run_git(repo_root, ["ls-files", "--others", "--exclude-standard"])
+        if untracked_names is not None and untracked_names.returncode == 0:
+            for line in untracked_names.stdout.splitlines():
+                clean = line.strip().replace("\\", "/")
+                if clean:
+                    rel_candidates.add(clean)
+                    untracked_set.add(clean)
 
     filtered_files: list[str] = []
     unscanned_files: list[str] = []
