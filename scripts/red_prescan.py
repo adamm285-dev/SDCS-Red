@@ -160,7 +160,7 @@ _POLYGLOT_EMPTY_RUST_RE = re.compile(
     r"(?ms)\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\([^)]*\)(?:\s*->\s*[^{\n]+)?\{\s*(?:(?:todo|unimplemented)!\s*\([^;]*\)\s*;?\s*)?\}"
 )
 _POLYGLOT_EMPTY_SWIFT_RE = re.compile(
-    r"(?ms)\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\([^)]*\)(?:\s*(?:throws|async|rethrows)\s*)*(?:\s*->\s*[^{\n]+)?\{\s*\}"
+    r"(?ms)\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\([^)]*\)(?:\s*(?:throws|async|rethrows)\s*)*(?:\s*->\s*[^{\n]+)?\s*\{\s*\}"
 )
 _SWIFT_FORCE_UNWRAP_RE = re.compile(r"(?m)\b[A-Za-z_0-9\]\)]+!\.(?:[A-Za-z_]|\()")
 _POLYGLOT_THROW_TODO_RE = re.compile(
@@ -183,7 +183,7 @@ _BATCH_IF_ERRORLEVEL_RE = re.compile(r'''(?im)\bif\s+(?:not\s+)?errorlevel\s+\d+
 _PS_READ_HOST_RE = re.compile(r'''(?im)\bRead-Host\b''')
 
 _POLYGLOT_UNSAFE_SINK_RE = re.compile(
-    r"(?:\beval\s*\(|\bdangerouslySetInnerHTML\b|\.(?:innerHTML|outerHTML)\s*=|\bdocument\.write\s*\()"
+    r"(?:(?<![.\w:])\beval\s*\(|\bdangerouslySetInnerHTML\b|\.(?:innerHTML|outerHTML)\s*=|\bdocument\.write\s*\()"
 )
 _POLYGLOT_SUBPROCESS_RE = re.compile(
     r"(?:\b(?:execSync|spawnSync|execFileSync|exec\.Command)\b|Command::new\b|\bstd::system\s*\(|(?<![.\w:])(?:_popen|popen)\s*\()"
@@ -271,6 +271,90 @@ def _discover_polyglot_files(
     return source_files, test_files
 
 
+_SECRET_ENV_SUBSTRINGS = ("KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CRED", "COOKIE", "SESSION")
+_HUNK_FULL_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _clean_subprocess_env() -> dict[str, str]:
+    """Scrub ambient secrets/tokens from child subprocess environments (Host-Protection Invariant)."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not any(tok in k.upper() for tok in _SECRET_ENV_SUBSTRINGS)
+    }
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _is_within(candidate: Path, root: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_which_sdcs(repo_root: Path) -> str | None:
+    """Resolve `sdcs` from PATH only, never from untrusted repo_root or Windows CWD."""
+    raw_path = os.environ.get("PATH", "")
+    path_entries = [
+        entry
+        for entry in raw_path.split(os.pathsep)
+        if entry and entry not in {".", "./", ".\\"} and not _is_within(Path(entry), repo_root)
+    ]
+    if not path_entries:
+        return None
+    candidate = shutil.which("sdcs", path=os.pathsep.join(path_entries))
+    if candidate is None:
+        return None
+    cand_obj = Path(candidate)
+    if not cand_obj.exists():
+        # Preserve mocked/virtual CLI identifiers returned by unit-test monkeypatches
+        return candidate
+    cand_path = cand_obj.resolve()
+    if _is_within(cand_path, repo_root):
+        return None
+    cwd_path = Path.cwd().resolve()
+    if cand_path.parent == cwd_path and not any(
+        Path(e).resolve() == cwd_path for e in path_entries if Path(e).exists()
+    ):
+        return None
+    return candidate
+
+
+def _safe_has_sdcs_module(module_name: str, repo_root: Path) -> bool:
+    """Check if trusted host `sdcs` package is importable without executing target repo code."""
+    top_pkg = module_name.split(".", 1)[0]
+    existing = sys.modules.get(top_pkg)
+    if existing is not None:
+        origin = getattr(existing, "__file__", None)
+        if origin and _is_within(Path(origin), repo_root):
+            return False
+        return importlib.util.find_spec(module_name) is not None
+
+    # Filter out sys.path entries pointing inside repo_root (or '' == CWD when inside repo_root)
+    saved_path = list(sys.path)
+    cwd_resolved = Path.cwd().resolve()
+    try:
+        filtered: list[str] = []
+        for entry in saved_path:
+            p = cwd_resolved if entry == "" else Path(entry).resolve()
+            if _is_within(p, repo_root):
+                continue
+            filtered.append(entry)
+        sys.path[:] = filtered
+        top_spec = importlib.util.find_spec(top_pkg)
+        if top_spec is None:
+            return False
+        if top_spec.origin and _is_within(Path(top_spec.origin), repo_root):
+            return False
+        return importlib.util.find_spec(module_name) is not None
+    except (ImportError, ValueError):
+        return False
+    finally:
+        sys.path[:] = saved_path
+
+
 def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(
@@ -280,6 +364,7 @@ def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[st
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=_clean_subprocess_env(),
             timeout=10,
             check=False,
         )
@@ -287,29 +372,85 @@ def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[st
         return None
 
 
-def _parse_unified_diff_lines(diff_text: str, changed_lines_by_file: dict[str, set[int]]) -> None:
+def _git_rel_to_repo_rel(git_rel: str, git_top: Path, repo_root: Path) -> str | None:
+    """Convert a path relative to git toplevel into a path relative to repo_root."""
+    full = (git_top / Path(git_rel)).resolve()
+    try:
+        return full.relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def _parse_unified_diff_lines(
+    diff_text: str,
+    changed_lines_by_file: dict[str, set[int]],
+    *,
+    git_top: Path | None = None,
+    repo_root: Path | None = None,
+) -> None:
     current_file: str | None = None
+    old_rem = 0
+    new_rem = 0
     for raw_line in diff_text.splitlines():
+        if old_rem > 0 or new_rem > 0:
+            if raw_line.startswith("+"):
+                new_rem = max(0, new_rem - 1)
+                continue
+            if raw_line.startswith("-"):
+                old_rem = max(0, old_rem - 1)
+                continue
+            if raw_line.startswith(" "):
+                old_rem = max(0, old_rem - 1)
+                new_rem = max(0, new_rem - 1)
+                continue
+            if raw_line.startswith("\\"):
+                continue
+            old_rem = 0
+            new_rem = 0
+
         if raw_line.startswith("+++ "):
             target = raw_line[4:]
             if target == "/dev/null":
                 current_file = None
-            elif target.startswith("b/"):
-                current_file = target[2:]
             else:
-                current_file = target
+                rel = target[2:] if target.startswith("b/") else target
+                rel = rel.replace("\\", "/")
+                if git_top is not None and repo_root is not None:
+                    current_file = _git_rel_to_repo_rel(rel, git_top, repo_root)
+                else:
+                    current_file = rel
             continue
         if current_file is None:
             continue
-        m = _HUNK_HEADER_RE.match(raw_line)
+        m = _HUNK_FULL_RE.match(raw_line)
         if not m:
             continue
-        start = int(m.group(1))
-        count = int(m.group(2)) if m.group(2) is not None else 1
-        if count > 0:
+        old_rem = int(m.group(2)) if m.group(2) is not None else 1
+        start = int(m.group(3))
+        new_count = int(m.group(4)) if m.group(4) is not None else 1
+        new_rem = new_count
+        if new_count > 0:
             changed_lines_by_file.setdefault(current_file, set()).update(
-                range(start, start + count)
+                range(start, start + new_count)
             )
+
+
+def _count_file_lines_streaming(path: Path) -> int:
+    try:
+        with path.open("rb") as fh:
+            count = 0
+            last_byte = b""
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                count += chunk.count(b"\n")
+                last_byte = chunk[-1:]
+            if last_byte and last_byte != b"\n":
+                count += 1
+            return max(1, count)
+    except OSError:
+        return 1
 
 
 def _discover_git_diff_scope(
@@ -321,6 +462,9 @@ def _discover_git_diff_scope(
         return [], [], {}, "not a git worktree; falling back to default scope"
     if worktree_check.stdout.strip().lower() != "true":
         return [], [], {}, "not a git worktree; falling back to default scope"
+
+    top_proc = _run_git(repo_root, ["rev-parse", "--show-toplevel"])
+    git_top = Path(top_proc.stdout.strip()).resolve() if top_proc and top_proc.returncode == 0 else repo_root.resolve()
 
     verify_proc = _run_git(repo_root, ["rev-parse", "--verify", "--quiet", git_ref])
     has_ref = verify_proc is not None and verify_proc.returncode == 0
@@ -335,11 +479,15 @@ def _discover_git_diff_scope(
         if diff_names is not None and diff_names.returncode == 0:
             for line in diff_names.stdout.splitlines():
                 if line.strip():
-                    rel_candidates.add(line.strip().replace("\\", "/"))
+                    mapped = _git_rel_to_repo_rel(line.strip().replace("\\", "/"), git_top, repo_root)
+                    if mapped is not None:
+                        rel_candidates.add(mapped)
 
         diff_patch = _run_git(repo_root, ["-c", "diff.noprefix=false", "diff", "-U0", git_ref])
         if diff_patch is not None and diff_patch.returncode == 0:
-            _parse_unified_diff_lines(diff_patch.stdout, changed_lines_by_file)
+            _parse_unified_diff_lines(
+                diff_patch.stdout, changed_lines_by_file, git_top=git_top, repo_root=repo_root
+            )
 
     cached_names = _run_git(
         repo_root, ["diff", "--cached", "--name-only", "--diff-filter=ACMRTUXB"]
@@ -347,11 +495,15 @@ def _discover_git_diff_scope(
     if cached_names is not None and cached_names.returncode == 0:
         for line in cached_names.stdout.splitlines():
             if line.strip():
-                rel_candidates.add(line.strip().replace("\\", "/"))
+                mapped = _git_rel_to_repo_rel(line.strip().replace("\\", "/"), git_top, repo_root)
+                if mapped is not None:
+                    rel_candidates.add(mapped)
 
     cached_patch = _run_git(repo_root, ["-c", "diff.noprefix=false", "diff", "--cached", "-U0"])
     if cached_patch is not None and cached_patch.returncode == 0:
-        _parse_unified_diff_lines(cached_patch.stdout, changed_lines_by_file)
+        _parse_unified_diff_lines(
+            cached_patch.stdout, changed_lines_by_file, git_top=git_top, repo_root=repo_root
+        )
 
     untracked_names = _run_git(repo_root, ["ls-files", "--others", "--exclude-standard"])
     untracked_set: set[str] = set()
@@ -376,9 +528,7 @@ def _discover_git_diff_scope(
             continue
         filtered_files.append(rel)
         if rel in untracked_set or not has_ref:
-            line_count = max(
-                1, len(disk_path.read_text(encoding="utf-8", errors="replace").splitlines())
-            )
+            line_count = _count_file_lines_streaming(disk_path)
             changed_lines_by_file.setdefault(rel, set()).update(range(1, line_count + 1))
 
     return filtered_files, unscanned_files, changed_lines_by_file, None
@@ -846,8 +996,10 @@ def _load_gate_l_problems(
     repo_root: Path,
     scoped_files: set[str] | None = None,
 ) -> tuple[list[str], str | None]:
-    if importlib.util.find_spec("sdcs.verifier.mocks") is None:
-        sdcs_bin = shutil.which("sdcs")
+    if scoped_files is not None and not scoped_files:
+        return [], None
+    if not _safe_has_sdcs_module("sdcs.verifier.mocks", repo_root):
+        sdcs_bin = _safe_which_sdcs(repo_root)
         if sdcs_bin is None:
             return [], "sdcs.verifier.mocks not installed in current Python environment"
         try:
@@ -857,6 +1009,7 @@ def _load_gate_l_problems(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                env=_clean_subprocess_env(),
                 timeout=15,
                 check=False,
             )
@@ -893,8 +1046,8 @@ def _load_radar_warnings(
     if not query:
         return {"available": True, "warnings": []}
 
-    if importlib.util.find_spec("sdcs.bookkeeper") is None:
-        sdcs_bin = shutil.which("sdcs")
+    if not _safe_has_sdcs_module("sdcs.bookkeeper", repo_root):
+        sdcs_bin = _safe_which_sdcs(repo_root)
         if sdcs_bin is None:
             return {"available": False, "reason": "sdcs.bookkeeper not installed", "warnings": []}
         try:
@@ -904,6 +1057,7 @@ def _load_radar_warnings(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                env=_clean_subprocess_env(),
                 timeout=15,
                 check=False,
             )
@@ -1012,7 +1166,10 @@ def _scan_function_details(
             )
 
         # Check for untyped or loose parameter annotations (AutoMalTool MCP confused deputy risk)
-        for arg in fn.args.args + fn.args.kwonlyargs:
+        all_mcp_args = list(fn.args.posonlyargs) + list(fn.args.args) + list(fn.args.kwonlyargs)
+        if fn.args.vararg is not None:
+            all_mcp_args.append(fn.args.vararg)
+        for arg in all_mcp_args:
             if arg.arg in {"self", "cls"}:
                 continue
             if arg.annotation is None:
@@ -1386,7 +1543,7 @@ def _walk_body_hazards(
                     tmpl_parts.append("{expr}")
                     _visit(part, scope, loop_depth, param_names)
             joined_repr = "".join(tmpl_parts)
-            if "![" in joined_repr and "](" in joined_repr:
+            if _MD_IMAGE_LEAK_RE.search(joined_repr):
                 sharp_edges.append(
                     {
                         "file": rel_file,
@@ -1696,10 +1853,26 @@ def _scan_polyglot_file(
     loop_lines = _polyglot_in_loop_lines(lines)
     stub_spans: list[tuple[int, int]] = []
 
-    for pat in (_POLYGLOT_EMPTY_JS_RE, _POLYGLOT_EMPTY_GO_RE, _POLYGLOT_EMPTY_RUST_RE, _POLYGLOT_EMPTY_SWIFT_RE):
+    stub_pats: list[re.Pattern[str]] = []
+    if sfx in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}:
+        stub_pats.append(_POLYGLOT_EMPTY_JS_RE)
+    elif sfx == ".go":
+        stub_pats.append(_POLYGLOT_EMPTY_GO_RE)
+    elif sfx == ".rs":
+        stub_pats.append(_POLYGLOT_EMPTY_RUST_RE)
+    elif sfx == ".swift":
+        stub_pats.append(_POLYGLOT_EMPTY_SWIFT_RE)
+    else:
+        stub_pats.extend((_POLYGLOT_EMPTY_JS_RE, _POLYGLOT_EMPTY_GO_RE, _POLYGLOT_EMPTY_RUST_RE, _POLYGLOT_EMPTY_SWIFT_RE))
+
+    seen_stubs: set[tuple[int, str]] = set()
+    for pat in stub_pats:
         for m in pat.finditer(clean_text):
             lineno = clean_text[: m.start()].count("\n") + 1
             sym = m.group(1)
+            if (lineno, sym) in seen_stubs:
+                continue
+            seen_stubs.add((lineno, sym))
             discovered_symbols.append(sym)
             stub_spans.append((m.start(), m.end()))
             hollow_stubs.append(
@@ -1953,33 +2126,40 @@ def run_prescan(
         git_diff_active=git_diff_active,
     )
 
+    target_files_set = set(target_files)
+    has_py_targets = any(tgt.suffix.lower() == ".py" for tgt in target_files)
+    need_py_graph = has_py_targets or scope_mode not in {"git_diff", "explicit_files"}
+
     refs_by_prod_file: dict[str, dict[str, set[int]]] = {}
     refs_by_test_file: dict[str, dict[str, set[int]]] = {}
     imported_module_paths: set[str] = set()
     dotted_string_tokens: set[str] = set()
-    exported_symbols: set[str] = _extract_pyproject_scripts(repo_root)
+    exported_symbols: set[str] = _extract_pyproject_scripts(repo_root) if need_py_graph else set()
     parsed_targets: dict[Path, ast.Module] = {}
 
-    for src in py_sources:
-        _, tree = _parse_file(src)
-        if tree is None:
-            continue
-        rel = _rel_posix(repo_root, src)
-        refs_by_prod_file[rel] = _collect_symbol_ref_lines(tree)
-        m_paths, d_strings = _collect_imported_module_paths(tree)
-        imported_module_paths.update(m_paths)
-        dotted_string_tokens.update(d_strings)
-        if src.name == "__init__.py":
-            exported_symbols.update(_extract_init_exports(tree))
-        if src in target_files:
-            parsed_targets[src] = tree
+    if need_py_graph:
+        for src in py_sources:
+            _, tree = _parse_file(src)
+            if tree is None:
+                continue
+            rel = _rel_posix(repo_root, src)
+            refs_by_prod_file[rel] = _collect_symbol_ref_lines(tree)
+            m_paths, d_strings = _collect_imported_module_paths(tree)
+            imported_module_paths.update(m_paths)
+            dotted_string_tokens.update(d_strings)
+            if src.name == "__init__.py":
+                exported_symbols.update(_extract_init_exports(tree))
+            if src in target_files_set:
+                parsed_targets[src] = tree
 
-    for tst in py_tests:
-        _, tree = _parse_file(tst)
-        if tree is None:
-            continue
-        rel = _rel_posix(repo_root, tst)
-        refs_by_test_file[rel] = _collect_symbol_ref_lines(tree)
+        for tst in py_tests:
+            _, tree = _parse_file(tst)
+            if tree is None:
+                continue
+            rel = _rel_posix(repo_root, tst)
+            refs_by_test_file[rel] = _collect_symbol_ref_lines(tree)
+            if tst in target_files_set:
+                parsed_targets[tst] = tree
 
     for tgt in target_files:
         if tgt.suffix.lower() != ".py":
@@ -2178,7 +2358,7 @@ def run_prescan(
             except ValueError:
                 continue
             rel_repo = _rel_posix(repo_root, tgt)
-            if scoped_filter and rel_repo not in scoped_filter:
+            if scoped_filter is not None and rel_repo not in scoped_filter:
                 continue
             parts = list(rel_src.parts)
             parts[-1] = t_stem
@@ -2301,6 +2481,52 @@ def _format_human_summary(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_PRIORITY_RANK = {"HIGH": 3, "MEDIUM": 2, "LOW": 1}
+
+
+def _collapse_cli_sharp_edges(edges: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Group repetitive cli_or_mcp_surface entries per (file, symbol) to cut compact JSON bloat."""
+    out: list[dict[str, Any]] = []
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    order: list[tuple[str, str]] = []
+    for item in edges:
+        if item.get("kind") == "cli_or_mcp_surface":
+            key = (str(item.get("file", "")), str(item.get("symbol", "")))
+            if key not in grouped:
+                grouped[key] = []
+                order.append(key)
+            grouped[key].append(item)
+        else:
+            out.append(item)
+    collapsed = 0
+    for key in order:
+        bucket = grouped[key]
+        if len(bucket) == 1:
+            out.append(bucket[0])
+            continue
+        lines = sorted(int(x.get("line", 0)) for x in bucket)
+        collapsed += len(bucket) - 1
+        out.append(
+            {
+                "file": key[0],
+                "line": lines[0],
+                "end_line": lines[-1],
+                "kind": "cli_or_mcp_surface",
+                "symbol": key[1],
+                "count": len(bucket),
+                "detail": f"{len(bucket)} CLI/MCP surface definitions (lines {lines[0]}-{lines[-1]})",
+            }
+        )
+    out.sort(key=lambda x: (str(x.get("file", "")), int(x.get("line", 0)), str(x.get("kind", ""))))
+    return out, collapsed
+
+
+def _filter_by_min_priority(items: list[dict[str, Any]], min_priority: str) -> tuple[list[dict[str, Any]], int]:
+    threshold = _PRIORITY_RANK[min_priority]
+    kept = [x for x in items if _PRIORITY_RANK.get(str(x.get("priority", "MEDIUM")).upper(), 2) >= threshold]
+    return kept, len(items) - len(kept)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="SDCS_Red deterministic AST, polyglot, and call-graph pre-scanner."
@@ -2333,7 +2559,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--compact",
         action="store_true",
-        help="Compact JSON output: filter blast_radius down to symbols with zero prod_callers.",
+        help=(
+            "Compact JSON output: filter blast_radius to zero-caller symbols, group repetitive "
+            "CLI surface edges, and suppress LOW priority noise on full-repo scans."
+        ),
+    )
+    parser.add_argument(
+        "--min-priority",
+        choices=("HIGH", "MEDIUM", "LOW"),
+        default=None,
+        help="Filter hot_path_hazards and silent_fallbacks to entries >= this priority.",
     )
     parser.add_argument(
         "--omit-blast-radius",
@@ -2371,12 +2606,48 @@ def main(argv: list[str] | None = None) -> int:
                 for sym, meta in br.items()
                 if not (isinstance(meta, dict) and meta.get("prod_callers"))
             }
-        if args.git_diff is not None:
+    if args.compact:
+        edges = report.get("sharp_edges") or []
+        collapsed_edges, cli_collapsed = _collapse_cli_sharp_edges(edges)
+        report["sharp_edges"] = collapsed_edges
+        compact_summary: dict[str, Any] = {"cli_surface_collapsed": cli_collapsed}
+        if report.get("scope_mode") == "git_diff":
             all_hazards = report.get("hot_path_hazards") or []
             in_diff_hazards = [h for h in all_hazards if h.get("in_diff") is True]
             suppressed = len(all_hazards) - len(in_diff_hazards)
             report["hot_path_hazards"] = in_diff_hazards
             report["out_of_diff_hazards_suppressed"] = suppressed
+            if args.min_priority is not None:
+                kept_h, sup_h = _filter_by_min_priority(in_diff_hazards, args.min_priority)
+                report["hot_path_hazards"] = kept_h
+                compact_summary["min_priority"] = args.min_priority
+                compact_summary["priority_hazards_suppressed"] = sup_h
+                hw = report.get("hollow_wiring")
+                if isinstance(hw, dict) and isinstance(hw.get("silent_fallbacks"), list):
+                    kept_fb, sup_fb = _filter_by_min_priority(hw["silent_fallbacks"], args.min_priority)
+                    hw["silent_fallbacks"] = kept_fb
+                    compact_summary["priority_fallbacks_suppressed"] = sup_fb
+        else:
+            effective_min = args.min_priority or "MEDIUM"
+            hazards = report.get("hot_path_hazards") or []
+            kept_h, sup_h = _filter_by_min_priority(hazards, effective_min)
+            report["hot_path_hazards"] = kept_h
+            compact_summary["min_priority"] = effective_min
+            compact_summary["priority_hazards_suppressed"] = sup_h
+            hw = report.get("hollow_wiring")
+            if isinstance(hw, dict) and isinstance(hw.get("silent_fallbacks"), list):
+                kept_fb, sup_fb = _filter_by_min_priority(hw["silent_fallbacks"], effective_min)
+                hw["silent_fallbacks"] = kept_fb
+                compact_summary["priority_fallbacks_suppressed"] = sup_fb
+        report["compact_summary"] = compact_summary
+    elif args.min_priority is not None:
+        hazards = report.get("hot_path_hazards") or []
+        kept_h, _ = _filter_by_min_priority(hazards, args.min_priority)
+        report["hot_path_hazards"] = kept_h
+        hw = report.get("hollow_wiring")
+        if isinstance(hw, dict) and isinstance(hw.get("silent_fallbacks"), list):
+            kept_fb, _ = _filter_by_min_priority(hw["silent_fallbacks"], args.min_priority)
+            hw["silent_fallbacks"] = kept_fb
     rendered = json.dumps(report, indent=2) if args.json else _format_human_summary(report)
     if args.output is not None:
         out_path = Path(args.output)
