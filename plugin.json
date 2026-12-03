@@ -1,12 +1,12 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "sdcs-red",
-  "displayName": "SDCS Red (First-Principles Adversarial Code Auditor)",
-  "version": "1.0.0",
-  "description": "Cold-context adversarial code auditor pairing deterministic AST/polyglot pre-scanning (red_prescan.py), diff-scoped mutation testing (mutate_diff.py), baseline-fail proofs (prove_diff.py), and a mandatory 7-bucket refutation matrix.",
+  "displayName": "SDCS Red (Two-Part Cold-Context Adversarial Code Auditor)",
+  "version": "2.3.0",
+  "description": "Lean two-part cold-context adversarial code auditor pairing an unscripted first-principles bug hunt with deterministic AST/polyglot pre-scanning (red_prescan.py), round-robin diff-scoped mutation testing (mutate_diff.py), baseline-fail proofs (prove_diff.py), and a 3-part Claim-Check Receipt.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Run an SDCS Red Mode 1 7-bucket adversarial audit on the current git diff",
+    "Run an SDCS Red Mode 1 two-part adversarial audit on the current git diff",
     "Double-check your work with sdcs-red including diff-scoped mutation testing and baseline-fail proofs",
     "Run a cross-model adversarial review with Claude on the current changes"
   ],
