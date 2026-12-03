@@ -132,3 +132,52 @@ def test_anti_overhardening_and_smoke_guardrails_present() -> None:
     assert "Mocked-Pass Honesty" in matrix_text
     assert "Deletion / Cynical Outsider Check" in matrix_text
 
+
+def test_prescan_read_only_and_mutate_round_robin_sampling(tmp_path: Path) -> None:
+    mod = _load_mod("standalone_prescan_ro", "red_prescan.py")
+    assert mod._clean_subprocess_env().get("SDCS_NO_TELEMETRY") == "1"
+
+    repo = tmp_path / "rr_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "a.py").write_text("def a(x):\n    return x > 0 and x < 10\n", encoding="utf-8")
+    (repo / "src" / "b.py").write_text("def b(y):\n    return y > 0 and y < 10\n", encoding="utf-8")
+    (repo / "src" / "c.py").write_text("def c(z):\n    return z > 0 and z < 10\n", encoding="utf-8")
+
+    p_scan = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "red_prescan.py"), "--repo-root", str(repo), "--json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_scan.returncode == 0, p_scan.stderr
+    assert not (repo / ".sdcs").exists()
+
+    json_out = tmp_path / "rr_mut.json"
+    p_mut = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "mutate_diff.py"),
+            "--repo",
+            str(repo),
+            "--files",
+            "src/a.py",
+            "src/b.py",
+            "src/c.py",
+            "--max-mutants",
+            "3",
+            "--json",
+            str(json_out),
+            "--cmd",
+            f"{sys.executable} -c \"print('ok')\"",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert p_mut.returncode == 1, p_mut.stdout + p_mut.stderr
+    report = json.loads(json_out.read_text(encoding="utf-8"))
+    assert report["total"] == 3
+    sampled = {item["file"].replace("\\", "/") for item in report["survived"]}
+    assert sampled == {"src/a.py", "src/b.py", "src/c.py"}
+
+

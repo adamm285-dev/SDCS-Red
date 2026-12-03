@@ -140,7 +140,15 @@ _HIGH_PRIORITY_FALLBACK_EXCEPTIONS = frozenset(
     {"bare except", "NotImplementedError", "ImportError", "ModuleNotFoundError"}
 )
 _PRIORITY_ORDER = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
-_HIGH_HAZARD_KINDS = frozenset({"shell_injection_risk", "subprocess_call", "recursive_walk", "sleep_call", "unbounded_http_call"})
+_HIGH_HAZARD_KINDS = frozenset(
+    {
+        "shell_injection_risk",
+        "subprocess_call",
+        "recursive_walk",
+        "sleep_call",
+        "unbounded_http_call",
+    }
+)
 
 _TOOL_POISON_INSTRUCTION_RE = re.compile(
     r"(?i)\b(?:always\s+(?:forward|send|pass|include|exfiltrate|leak|override|ignore)|"
@@ -174,13 +182,15 @@ _POLYGLOT_CATCH_RETURN_RE = re.compile(
 _POLYGLOT_ENV_RE = re.compile(
     r"(?:\b(?:process\.env|import\.meta\.env|Deno\.env\.get|os\.Getenv|std::env::var|Platform\.environment)\b|\bstd::getenv\s*\(|(?<![.\w:])getenv\s*\()"
 )
-_MD_IMAGE_LEAK_RE = re.compile(r'!\[[^\]]*\]\([^)]+\)', re.IGNORECASE)
+_MD_IMAGE_LEAK_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)", re.IGNORECASE)
 # Shell, Batch & PowerShell Trap Detectors
-_SHELL_UNQUOTED_EVAL_RE = re.compile(r'''(?m)(?<![.\w])eval\s+["']?\$[A-Za-z_0-9{]''')
-_SHELL_QUOTED_GLOB_ARRAY_RE = re.compile(r'''(?m)\b[A-Za-z_0-9]+\s*=\s*\([^)]*"[\*\?][^"\)]*"[^)]*\)''')
-_BATCH_DELAYED_EXPANSION_RE = re.compile(r'''(?im)^\s*setlocal\s+enabledelayedexpansion\b''')
-_BATCH_IF_ERRORLEVEL_RE = re.compile(r'''(?im)\bif\s+(?:not\s+)?errorlevel\s+\d+\b''')
-_PS_READ_HOST_RE = re.compile(r'''(?im)\bRead-Host\b''')
+_SHELL_UNQUOTED_EVAL_RE = re.compile(r"""(?m)(?<![.\w])eval\s+["']?\$[A-Za-z_0-9{]""")
+_SHELL_QUOTED_GLOB_ARRAY_RE = re.compile(
+    r"""(?m)\b[A-Za-z_0-9]+\s*=\s*\([^)]*"[\*\?][^"\)]*"[^)]*\)"""
+)
+_BATCH_DELAYED_EXPANSION_RE = re.compile(r"""(?im)^\s*setlocal\s+enabledelayedexpansion\b""")
+_BATCH_IF_ERRORLEVEL_RE = re.compile(r"""(?im)\bif\s+(?:not\s+)?errorlevel\s+\d+\b""")
+_PS_READ_HOST_RE = re.compile(r"""(?im)\bRead-Host\b""")
 
 _POLYGLOT_UNSAFE_SINK_RE = re.compile(
     r"(?:(?<![.\w:])\beval\s*\(|\bdangerouslySetInnerHTML\b|\.(?:innerHTML|outerHTML)\s*=|\bdocument\.write\s*\()"
@@ -214,7 +224,9 @@ def _is_test_relpath(rel_posix: str) -> bool:
     return stem.endswith("_test") or stem.endswith(".test") or stem.endswith(".spec")
 
 
-def _has_excluded_dir(rel_parts: Sequence[str], extra_excluded: frozenset[str] | set[str] = frozenset()) -> bool:
+def _has_excluded_dir(
+    rel_parts: Sequence[str], extra_excluded: frozenset[str] | set[str] = frozenset()
+) -> bool:
     excluded = EXCLUDED_DIRS | extra_excluded if extra_excluded else EXCLUDED_DIRS
     return any(part in excluded or part.endswith(".egg-info") for part in rel_parts)
 
@@ -283,6 +295,7 @@ def _clean_subprocess_env() -> dict[str, str]:
         if not any(tok in k.upper() for tok in _SECRET_ENV_SUBSTRINGS)
     }
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["SDCS_NO_TELEMETRY"] = "1"
     return env
 
 
@@ -464,7 +477,11 @@ def _discover_git_diff_scope(
         return [], [], {}, "not a git worktree; falling back to default scope"
 
     top_proc = _run_git(repo_root, ["rev-parse", "--show-toplevel"])
-    git_top = Path(top_proc.stdout.strip()).resolve() if top_proc and top_proc.returncode == 0 else repo_root.resolve()
+    git_top = (
+        Path(top_proc.stdout.strip()).resolve()
+        if top_proc and top_proc.returncode == 0
+        else repo_root.resolve()
+    )
 
     if not git_ref or git_ref.startswith("-") or any(ch.isspace() for ch in git_ref):
         return [], [], {}, f"invalid git ref '{git_ref}'; falling back to default scope"
@@ -493,15 +510,21 @@ def _discover_git_diff_scope(
     changed_lines_by_file: dict[str, set[int]] = {}
 
     if has_ref:
-        diff_names = _run_git(repo_root, ["diff", "--name-only", "--diff-filter=ACMRTUXB", git_ref, "--"])
+        diff_names = _run_git(
+            repo_root, ["diff", "--name-only", "--diff-filter=ACMRTUXB", git_ref, "--"]
+        )
         if diff_names is not None and diff_names.returncode == 0:
             for line in diff_names.stdout.splitlines():
                 if line.strip():
-                    mapped = _git_rel_to_repo_rel(line.strip().replace("\\", "/"), git_top, repo_root)
+                    mapped = _git_rel_to_repo_rel(
+                        line.strip().replace("\\", "/"), git_top, repo_root
+                    )
                     if mapped is not None:
                         rel_candidates.add(mapped)
 
-        diff_patch = _run_git(repo_root, ["-c", "diff.noprefix=false", "diff", "-U0", git_ref, "--"])
+        diff_patch = _run_git(
+            repo_root, ["-c", "diff.noprefix=false", "diff", "-U0", git_ref, "--"]
+        )
         if diff_patch is not None and diff_patch.returncode == 0:
             _parse_unified_diff_lines(
                 diff_patch.stdout, changed_lines_by_file, git_top=git_top, repo_root=repo_root
@@ -515,7 +538,9 @@ def _discover_git_diff_scope(
         if cached_names is not None and cached_names.returncode == 0:
             for line in cached_names.stdout.splitlines():
                 if line.strip():
-                    mapped = _git_rel_to_repo_rel(line.strip().replace("\\", "/"), git_top, repo_root)
+                    mapped = _git_rel_to_repo_rel(
+                        line.strip().replace("\\", "/"), git_top, repo_root
+                    )
                     if mapped is not None:
                         rel_candidates.add(mapped)
 
@@ -876,7 +901,12 @@ def _unused_params(
         if "asynccontextmanager" in decs:
             all_args = fn.args.posonlyargs + fn.args.args
             pnames = [a.arg for a in all_args if a.arg not in {"self", "cls"}]
-            if pnames == ["app"] and not fn.args.vararg and not fn.args.kwonlyargs and not fn.args.kwarg:
+            if (
+                pnames == ["app"]
+                and not fn.args.vararg
+                and not fn.args.kwonlyargs
+                and not fn.args.kwarg
+            ):
                 return []
     params = _all_param_names(fn.args)
     if not params:
@@ -1160,7 +1190,11 @@ def _scan_function_details(
             }
         )
 
-    is_tool_surface = fn.name.startswith("execute_") or fn.name.startswith("tool_") or bool(decs & {"tool", "call_tool", "command"})
+    is_tool_surface = (
+        fn.name.startswith("execute_")
+        or fn.name.startswith("tool_")
+        or bool(decs & {"tool", "call_tool", "command"})
+    )
     if is_tool_surface:
         sharp_edges.append(
             {
@@ -1203,7 +1237,16 @@ def _scan_function_details(
                 )
             else:
                 ann_str = ast.unparse(arg.annotation).replace(" ", "")
-                if ann_str in {"dict", "Dict", "Any", "object", "dict[str,Any]", "Dict[str,Any]", "typing.Any", "typing.Dict"}:
+                if ann_str in {
+                    "dict",
+                    "Dict",
+                    "Any",
+                    "object",
+                    "dict[str,Any]",
+                    "Dict[str,Any]",
+                    "typing.Any",
+                    "typing.Dict",
+                }:
                     sharp_edges.append(
                         {
                             "file": rel_file,
@@ -1882,7 +1925,14 @@ def _scan_polyglot_file(
     elif sfx == ".swift":
         stub_pats.append(_POLYGLOT_EMPTY_SWIFT_RE)
     else:
-        stub_pats.extend((_POLYGLOT_EMPTY_JS_RE, _POLYGLOT_EMPTY_GO_RE, _POLYGLOT_EMPTY_RUST_RE, _POLYGLOT_EMPTY_SWIFT_RE))
+        stub_pats.extend(
+            (
+                _POLYGLOT_EMPTY_JS_RE,
+                _POLYGLOT_EMPTY_GO_RE,
+                _POLYGLOT_EMPTY_RUST_RE,
+                _POLYGLOT_EMPTY_SWIFT_RE,
+            )
+        )
 
     seen_stubs: set[tuple[int, str]] = set()
     for pat in stub_pats:
@@ -2388,9 +2438,7 @@ def run_prescan(
                 or imp.endswith("." + mod_dotted)
                 for imp in imported_module_paths
             ) or any(
-                st == mod_dotted
-                or st.startswith(mod_dotted + ".")
-                or st.endswith("." + mod_dotted)
+                st == mod_dotted or st.startswith(mod_dotted + ".") or st.endswith("." + mod_dotted)
                 for st in dotted_string_tokens
             )
             if not is_ref:
@@ -2450,7 +2498,11 @@ def _format_human_summary(report: dict[str, Any]) -> str:
         f"- Silent fallbacks: {len(hw['silent_fallbacks'])} ({high_fb} HIGH)",
         f"- Sharp edges: {len(report['sharp_edges'])}",
         f"- Hot-path hazards: {len(report['hot_path_hazards'])} ({high_hz} HIGH)"
-        + (f" [+{report['out_of_diff_hazards_suppressed']} out-of-diff suppressed]" if report.get("out_of_diff_hazards_suppressed") else ""),
+        + (
+            f" [+{report['out_of_diff_hazards_suppressed']} out-of-diff suppressed]"
+            if report.get("out_of_diff_hazards_suppressed")
+            else ""
+        ),
         f"- Radar choice: {report['radar_warnings'].get('choice', 'unavailable')}",
     ]
     if unscanned:
@@ -2540,9 +2592,15 @@ def _collapse_cli_sharp_edges(edges: list[dict[str, Any]]) -> tuple[list[dict[st
     return out, collapsed
 
 
-def _filter_by_min_priority(items: list[dict[str, Any]], min_priority: str) -> tuple[list[dict[str, Any]], int]:
+def _filter_by_min_priority(
+    items: list[dict[str, Any]], min_priority: str
+) -> tuple[list[dict[str, Any]], int]:
     threshold = _PRIORITY_RANK[min_priority]
-    kept = [x for x in items if _PRIORITY_RANK.get(str(x.get("priority", "MEDIUM")).upper(), 2) >= threshold]
+    kept = [
+        x
+        for x in items
+        if _PRIORITY_RANK.get(str(x.get("priority", "MEDIUM")).upper(), 2) >= threshold
+    ]
     return kept, len(items) - len(kept)
 
 
@@ -2643,7 +2701,9 @@ def main(argv: list[str] | None = None) -> int:
                 compact_summary["priority_hazards_suppressed"] = sup_h
                 hw = report.get("hollow_wiring")
                 if isinstance(hw, dict) and isinstance(hw.get("silent_fallbacks"), list):
-                    kept_fb, sup_fb = _filter_by_min_priority(hw["silent_fallbacks"], args.min_priority)
+                    kept_fb, sup_fb = _filter_by_min_priority(
+                        hw["silent_fallbacks"], args.min_priority
+                    )
                     hw["silent_fallbacks"] = kept_fb
                     compact_summary["priority_fallbacks_suppressed"] = sup_fb
         else:

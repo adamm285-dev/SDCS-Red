@@ -173,7 +173,13 @@ def collect_changes(repo: str, base: str) -> Tuple[List[str], List[str], str, st
         if os.path.isfile(full):
             digest.update(rel.encode("utf-8"))
             _hash_file_chunked(digest, full)
-    return sorted(set(tracked)), sorted(set(untracked)), digest.hexdigest()[:16], git_top, sub_prefix
+    return (
+        sorted(set(tracked)),
+        sorted(set(untracked)),
+        digest.hexdigest()[:16],
+        git_top,
+        sub_prefix,
+    )
 
 
 def select_test_files(
@@ -246,7 +252,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--cmd", required=True, help="test command to verify (must pass on current, fail on base)")
+    parser.add_argument(
+        "--cmd", required=True, help="test command to verify (must pass on current, fail on base)"
+    )
     parser.add_argument("--repo", default=".", help="project root directory (default: .)")
     parser.add_argument("--base", default="HEAD", help="git base revision (default: HEAD)")
     parser.add_argument(
@@ -259,8 +267,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--expect-failure",
         help="substring that must appear in stdout/stderr of the base failure",
     )
-    parser.add_argument("--timeout", type=int, default=60, help="seconds per check run (default: 60, must be >= 1)")
-    parser.add_argument("--json", dest="json_out", help="write structured proof report to JSON file")
+    parser.add_argument(
+        "--timeout", type=int, default=60, help="seconds per check run (default: 60, must be >= 1)"
+    )
+    parser.add_argument(
+        "--json", dest="json_out", help="write structured proof report to JSON file"
+    )
     return parser
 
 
@@ -311,7 +323,9 @@ def run_proof(
 
     info["control"] = control
     if control["returncode"] == 0 and not control.get("timed_out"):
-        info["reason"] = "check passed on unpatched base; test is tautological (does not prove the fix)"
+        info["reason"] = (
+            "check passed on unpatched base; test is tautological (does not prove the fix)"
+        )
         return False, info
 
     if expect_failure:
@@ -337,11 +351,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     rev = run_git(repo, "rev-parse", "--verify", args.base)
     if rev.returncode != 0:
-        print(f"prove_diff.py: error: invalid git repo or base {args.base!r}: {rev.stderr.strip()}", file=sys.stderr)
+        print(
+            f"prove_diff.py: error: invalid git repo or base {args.base!r}: {rev.stderr.strip()}",
+            file=sys.stderr,
+        )
         return 2
 
     try:
-        proven, info = run_proof(repo, args.base, args.cmd, args.keep_tests, args.expect_failure, args.timeout)
+        proven, info = run_proof(
+            repo, args.base, args.cmd, args.keep_tests, args.expect_failure, args.timeout
+        )
     except RuntimeError as exc:
         print(f"prove_diff.py: error: {exc}", file=sys.stderr)
         return 2
@@ -352,7 +371,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if proven:
         print(f"PROVE: {verdict} (passed on current, failed on base as expected)")
         print(f"  Kept test files: {', '.join(info['kept_test_files'])}")
-        print(f"  Base exit: {info['control']['returncode']} in {info['control']['elapsed_seconds']}s")
+        print(
+            f"  Base exit: {info['control']['returncode']} in {info['control']['elapsed_seconds']}s"
+        )
     else:
         print(f"PROVE: {verdict}")
         print(f"  Reason: {info.get('reason')}")

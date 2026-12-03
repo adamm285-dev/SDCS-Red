@@ -122,7 +122,11 @@ def changed_source_lines(
     repo: str, base: str, include_tests: bool, include_untracked: bool
 ) -> Dict[str, List[int]]:
     top_proc = run_git(repo, "rev-parse", "--show-toplevel")
-    git_top = os.path.realpath(top_proc.stdout.strip()) if top_proc.returncode == 0 else os.path.realpath(repo)
+    git_top = (
+        os.path.realpath(top_proc.stdout.strip())
+        if top_proc.returncode == 0
+        else os.path.realpath(repo)
+    )
 
     proc = run_git(repo, "-c", "diff.noprefix=false", "diff", "--unified=0", base)
     if proc.returncode != 0:
@@ -193,7 +197,9 @@ def _utf8_byte_col_to_char_col(line_str: str, byte_col: int) -> int:
     return len(raw[:clamped].decode("utf-8", errors="ignore"))
 
 
-def span_to_indices(lines: List[str], offsets: List[int], node: ast.AST) -> Optional[Tuple[int, int]]:
+def span_to_indices(
+    lines: List[str], offsets: List[int], node: ast.AST
+) -> Optional[Tuple[int, int]]:
     lineno = getattr(node, "lineno", None)
     col = getattr(node, "col_offset", None)
     end_lineno = getattr(node, "end_lineno", None)
@@ -232,9 +238,8 @@ def mask_strings_and_comments(line: str, *, is_rust: bool = False) -> str:
             # In Rust, lifetime annotations like `'a` or `'static` are not char literals.
             if is_rust and ch == "'":
                 # Check if this is a char literal ('x' or '\n'); otherwise treat as lifetime.
-                is_char_lit = (
-                    (i + 2 < n and chars[i + 1] != "\\" and chars[i + 2] == "'")
-                    or (i + 3 < n and chars[i + 1] == "\\" and chars[i + 3] == "'")
+                is_char_lit = (i + 2 < n and chars[i + 1] != "\\" and chars[i + 2] == "'") or (
+                    i + 3 < n and chars[i + 1] == "\\" and chars[i + 3] == "'"
                 )
                 if not is_char_lit:
                     # Mask lifetime identifier (`'a` / `'static`) plus surrounding angle tokens if generic? No, just leave `'` unquoted so it doesn't swallow code!
@@ -298,14 +303,16 @@ def generate_lexical_mutants(
                 continue
             seen.add(key)
             new_source = "".join(lines[: idx - 1] + [mutated_line] + lines[idx:])
-            mutants.append({
-                "file": rel_path,
-                "line": idx,
-                "operator": label,
-                "before": stripped,
-                "after": mutated_line.strip(),
-                "source": new_source,
-            })
+            mutants.append(
+                {
+                    "file": rel_path,
+                    "line": idx,
+                    "operator": label,
+                    "before": stripped,
+                    "after": mutated_line.strip(),
+                    "source": new_source,
+                }
+            )
     return mutants
 
 
@@ -342,7 +349,9 @@ def generate_python_mutants(
         ast.FloorDiv: ("//", "/"),
     }
 
-    def add_mutant(lineno: int, label: str, before_line: str, after_line: str, new_source: str) -> None:
+    def add_mutant(
+        lineno: int, label: str, before_line: str, after_line: str, new_source: str
+    ) -> None:
         if new_source == source:
             return
         try:
@@ -353,14 +362,16 @@ def generate_python_mutants(
         if key in seen:
             return
         seen.add(key)
-        mutants.append({
-            "file": rel_path,
-            "line": lineno,
-            "operator": label,
-            "before": before_line.strip(),
-            "after": after_line.strip(),
-            "source": new_source,
-        })
+        mutants.append(
+            {
+                "file": rel_path,
+                "line": lineno,
+                "operator": label,
+                "before": before_line.strip(),
+                "after": after_line.strip(),
+                "source": new_source,
+            }
+        )
 
     for node in ast.walk(tree):
         lineno = getattr(node, "lineno", None)
@@ -374,13 +385,21 @@ def generate_python_mutants(
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and span:
             pair = cmp_ops.get(type(node.ops[0]))
             left_span = span_to_indices(lines, offsets, node.left)
-            right_span = span_to_indices(lines, offsets, node.comparators[0]) if node.comparators else None
+            right_span = (
+                span_to_indices(lines, offsets, node.comparators[0]) if node.comparators else None
+            )
             if pair and left_span and right_span and left_span[1] <= right_span[0]:
                 op_slice = source[left_span[1] : right_span[0]]
                 if pair[0] in op_slice:
                     replaced_op = op_slice.replace(pair[0], pair[1], 1)
                     new_src = source[: left_span[1]] + replaced_op + source[right_span[0] :]
-                    add_mutant(lineno, f"{pair[0].strip()} -> {pair[1].strip()}", orig_line, new_src.splitlines()[lineno - 1], new_src)
+                    add_mutant(
+                        lineno,
+                        f"{pair[0].strip()} -> {pair[1].strip()}",
+                        orig_line,
+                        new_src.splitlines()[lineno - 1],
+                        new_src,
+                    )
 
         elif isinstance(node, ast.BoolOp) and span and len(node.values) >= 2:
             v0_span = span_to_indices(lines, offsets, node.values[0])
@@ -390,18 +409,24 @@ def generate_python_mutants(
                 if isinstance(node.op, ast.And) and "and" in op_slice:
                     replaced = re.sub(r"\band\b", "or", op_slice, count=1)
                     new_src = source[: v0_span[1]] + replaced + source[v1_span[0] :]
-                    add_mutant(lineno, "and -> or", orig_line, new_src.splitlines()[lineno - 1], new_src)
+                    add_mutant(
+                        lineno, "and -> or", orig_line, new_src.splitlines()[lineno - 1], new_src
+                    )
                 elif isinstance(node.op, ast.Or) and "or" in op_slice:
                     replaced = re.sub(r"\bor\b", "and", op_slice, count=1)
                     new_src = source[: v0_span[1]] + replaced + source[v1_span[0] :]
-                    add_mutant(lineno, "or -> and", orig_line, new_src.splitlines()[lineno - 1], new_src)
+                    add_mutant(
+                        lineno, "or -> and", orig_line, new_src.splitlines()[lineno - 1], new_src
+                    )
 
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and span:
             snippet = source[span[0] : span[1]]
             if snippet.startswith("not "):
                 replaced = snippet[4:]
                 new_src = source[: span[0]] + replaced + source[span[1] :]
-                add_mutant(lineno, "remove not", orig_line, new_src.splitlines()[lineno - 1], new_src)
+                add_mutant(
+                    lineno, "remove not", orig_line, new_src.splitlines()[lineno - 1], new_src
+                )
 
         elif isinstance(node, ast.BinOp) and span:
             pair = bin_ops.get(type(node.op))
@@ -412,28 +437,54 @@ def generate_python_mutants(
                 if pair[0] in op_slice:
                     replaced_op = op_slice.replace(pair[0], pair[1], 1)
                     new_src = source[: left_span[1]] + replaced_op + source[right_span[0] :]
-                    add_mutant(lineno, f"{pair[0].strip()} -> {pair[1].strip()}", orig_line, new_src.splitlines()[lineno - 1], new_src)
+                    add_mutant(
+                        lineno,
+                        f"{pair[0].strip()} -> {pair[1].strip()}",
+                        orig_line,
+                        new_src.splitlines()[lineno - 1],
+                        new_src,
+                    )
 
         elif isinstance(node, ast.Constant) and span:
             if isinstance(node.value, bool):
                 new_val = "False" if node.value else "True"
                 new_src = source[: span[0]] + new_val + source[span[1] :]
-                add_mutant(lineno, f"{node.value} -> {new_val}", orig_line, new_src.splitlines()[lineno - 1], new_src)
+                add_mutant(
+                    lineno,
+                    f"{node.value} -> {new_val}",
+                    orig_line,
+                    new_src.splitlines()[lineno - 1],
+                    new_src,
+                )
             elif isinstance(node.value, int) and node.value in (0, 1):
                 new_val = "1" if node.value == 0 else "0"
                 new_src = source[: span[0]] + new_val + source[span[1] :]
-                add_mutant(lineno, f"{node.value} -> {new_val}", orig_line, new_src.splitlines()[lineno - 1], new_src)
+                add_mutant(
+                    lineno,
+                    f"{node.value} -> {new_val}",
+                    orig_line,
+                    new_src.splitlines()[lineno - 1],
+                    new_src,
+                )
 
         elif isinstance(node, ast.Return) and node.value is not None and span:
             if not (isinstance(node.value, ast.Constant) and node.value.value is None):
                 new_src = source[: span[0]] + "return None" + source[span[1] :]
-                add_mutant(lineno, "return -> return None", orig_line, new_src.splitlines()[lineno - 1], new_src)
+                add_mutant(
+                    lineno,
+                    "return -> return None",
+                    orig_line,
+                    new_src.splitlines()[lineno - 1],
+                    new_src,
+                )
 
     mutants.sort(key=lambda m: (str(m["file"]), int(m["line"]), str(m["operator"])))
     return mutants
 
 
-def generate_mutants(source: str, rel_path: str, target_lines: Optional[Sequence[int]]) -> List[Dict[str, Any]]:
+def generate_mutants(
+    source: str, rel_path: str, target_lines: Optional[Sequence[int]]
+) -> List[Dict[str, Any]]:
     if rel_path.endswith(".py"):
         return generate_python_mutants(source, rel_path, target_lines)
     if rel_path.endswith(TEXT_MUTATE_EXTS):
@@ -523,15 +574,45 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--cmd", required=True, help="test command that must exit 0 on unmodified code")
+    parser.add_argument(
+        "--cmd", required=True, help="test command that must exit 0 on unmodified code"
+    )
     parser.add_argument("--repo", default=".", help="project root directory (default: .)")
-    parser.add_argument("--base", default="HEAD", help="git base revision for diff scope (default: HEAD)")
-    parser.add_argument("--files", nargs="+", help="explicit source files (relative to --repo) instead of git diff")
-    parser.add_argument("--include-tests", action="store_true", help="also mutate test files in git diff")
-    parser.add_argument("--max-mutants", type=int, default=10, help="cap on mutants tested (default: 10, must be >= 1)")
-    parser.add_argument("--timeout", type=int, default=30, help="seconds per mutant run (default: 30, must be >= 1)")
-    parser.add_argument("--json", dest="json_out", help="write structured mutation report to JSON file")
+    parser.add_argument(
+        "--base", default="HEAD", help="git base revision for diff scope (default: HEAD)"
+    )
+    parser.add_argument(
+        "--files", nargs="+", help="explicit source files (relative to --repo) instead of git diff"
+    )
+    parser.add_argument(
+        "--include-tests", action="store_true", help="also mutate test files in git diff"
+    )
+    parser.add_argument(
+        "--max-mutants",
+        type=int,
+        default=10,
+        help="cap on mutants tested (default: 10, must be >= 1)",
+    )
+    parser.add_argument(
+        "--timeout", type=int, default=30, help="seconds per mutant run (default: 30, must be >= 1)"
+    )
+    parser.add_argument(
+        "--json", dest="json_out", help="write structured mutation report to JSON file"
+    )
     return parser
+
+
+def _interleave_mutants_round_robin(
+    groups: Sequence[Sequence[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Interleave mutants round-robin across changed files so --max-mutants never starves later files."""
+    interleaved: List[Dict[str, Any]] = []
+    max_len = max((len(g) for g in groups), default=0)
+    for idx in range(max_len):
+        for group in groups:
+            if idx < len(group):
+                interleaved.append(group[idx])
+    return interleaved
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -556,12 +637,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 norm_rel = _resolve_contained_relpath(repo, raw_rel)
                 targets[norm_rel] = None
         else:
-            targets = dict(changed_source_lines(repo, args.base, args.include_tests, include_untracked=True))
+            targets = dict(
+                changed_source_lines(repo, args.base, args.include_tests, include_untracked=True)
+            )
     except RuntimeError as exc:
         print(f"mutate_diff.py: error: {exc}", file=sys.stderr)
         return 2
 
-    all_mutants: List[Dict[str, Any]] = []
+    per_file_mutants: List[List[Dict[str, Any]]] = []
     originals: Dict[str, str] = {}
     for rel, lines in sorted(targets.items()):
         full = os.path.join(repo, rel)
@@ -570,8 +653,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         with open(full, encoding="utf-8", errors="replace") as handle:
             src = handle.read()
         originals[rel] = src
-        all_mutants.extend(generate_mutants(src, rel, lines))
+        file_muts = generate_mutants(src, rel, lines)
+        if file_muts:
+            per_file_mutants.append(file_muts)
 
+    all_mutants = _interleave_mutants_round_robin(per_file_mutants)
     truncated = len(all_mutants) > args.max_mutants
     mutants = all_mutants[: args.max_mutants]
 
@@ -581,7 +667,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         base_code, base_timeout = run_cmd(args.cmd, scratch, args.timeout)
         if base_code != 0 or base_timeout:
             detail = f"timed out after {args.timeout}s" if base_timeout else f"exited {base_code}"
-            print(f"mutate_diff.py: error: baseline test command failed ({detail}); fix baseline first", file=sys.stderr)
+            print(
+                f"mutate_diff.py: error: baseline test command failed ({detail}); fix baseline first",
+                file=sys.stderr,
+            )
             return 2
 
         if not mutants:
@@ -623,13 +712,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             elif rc != 0:
                 killed += 1
             else:
-                survived.append({
-                    "file": rel,
-                    "line": mut["line"],
-                    "operator": mut["operator"],
-                    "before": mut["before"],
-                    "after": mut["after"],
-                })
+                survived.append(
+                    {
+                        "file": rel,
+                        "line": mut["line"],
+                        "operator": mut["operator"],
+                        "before": mut["before"],
+                        "after": mut["after"],
+                    }
+                )
 
     elapsed = round(time.monotonic() - start, 2)
     tested = len(mutants)
@@ -638,7 +729,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         + (f" (capped from {len(all_mutants)})" if truncated else "")
     )
     for item in survived:
-        print(f"SURVIVED {item['file']}:{item['line']} [{item['operator']}] {item['before']}  ==>  {item['after']}")
+        print(
+            f"SURVIVED {item['file']}:{item['line']} [{item['operator']}] {item['before']}  ==>  {item['after']}"
+        )
     verdict = "CLEAN" if not survived else "SURVIVORS"
     print(f"MUTATE: {verdict} ({killed} killed, {len(survived)} survived, {timed_out} timed out)")
     if args.json_out:
